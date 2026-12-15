@@ -32,7 +32,8 @@ def start_recording(camera_name, rtsp_url):
             "-af", "aresample=async=1",
             "-f", "segment",
             "-segment_time", str(SEGMENT_TIME),
-            "-break_non_keyframes", "1",
+            # Corta apenas em keyframe: cada .ts precisa começar com
+            # IDR/SPS/PPS para ser decodificável e concatenável sem travar.
             "-strftime", "1",
             "-reset_timestamps", "1",
             "-segment_format", "mpegts",
