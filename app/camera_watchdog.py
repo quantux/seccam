@@ -22,10 +22,12 @@ import asyncio
 import json
 import logging
 import os
+import re
 import socket
 import subprocess
 import threading
 import time
+from collections import deque
 from urllib.parse import urlparse
 
 from config import CAMERAS_JSON, ENABLE_WATCHDOG, VIDEOS_FOLDER, WATCHDOG_JSON
@@ -51,6 +53,18 @@ DEFAULTS = {
     # Quando o Tapo responde "Temporary Suspension", espera antes de tentar de novo.
     "rate_limit_cooldown_seconds": 1800,
     "reboot_cooldown_seconds": 900,
+    # Monitor de perda de pacotes: reinicia a camera (sem notificar) quando a
+    # perda numa janela movel passa do limite.
+    "loss_reboot_enabled": True,
+    "loss_ping_count": 5,
+    "loss_ping_timeout_seconds": 1,
+    "loss_ping_interval_seconds": 0.2,
+    "loss_window_seconds": 900,
+    "loss_min_samples": 10,
+    "loss_threshold_pct": 3.0,
+    "loss_min_bad_samples": 3,
+    "loss_reboot_cooldown_seconds": 3600,
+    "loss_reboot_retry_seconds": 300,
     "power_off_seconds": 15,
     "gate_ips": [],
     "tapo": {
@@ -66,6 +80,8 @@ DEFAULTS = {
 
 _lock = threading.Lock()
 _status = {}  # name -> dict de estado
+_loss_history = {}  # name -> deque[(ts, sent, recv, rtt_avg)]
+_loss_history_lock = threading.Lock()
 
 
 # ── Config ────────────────────────────────────────────────────────────────────
@@ -197,6 +213,44 @@ def host_up(ip, timeout=2, count=None, need=None):
         return False
     except Exception:
         return False
+
+
+def ping_stats(ip, count=5, timeout=1.0, interval=0.2):
+    """Pinga um host e retorna ``(sent, recv, rtt_avg)``; None se nao executou.
+
+    Usado pelo monitor de perda das cameras. O ping roda no container (tem
+    iputils-ping); perda total ainda devolve ``(sent, 0, None)``.
+    """
+    if not ip:
+        return None
+    count = max(1, int(count))
+    try:
+        res = subprocess.run(
+            ["ping", "-c", str(count), "-W", str(timeout), "-i", str(interval), ip],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=float(timeout) * count + 3,
+            text=True,
+        )
+    except Exception:
+        return None
+    sent = recv = None
+    rtt = None
+    for line in res.stdout.splitlines():
+        m = re.search(r"(\d+)\s+packets transmitted,\s+(\d+)\s+received", line)
+        if m:
+            sent, recv = int(m.group(1)), int(m.group(2))
+        m = re.search(r"=\s*([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)\s*ms", line)
+        if m:
+            try:
+                rtt = float(m.group(2))
+            except ValueError:
+                pass
+    if sent is None or recv is None or sent <= 0:
+        return None
+    if recv <= 0:
+        rtt = None
+    return sent, recv, rtt
 
 
 def gates_status(gate_ips):
@@ -345,6 +399,17 @@ def _get_status(name):
                 "last_message": "",
                 "notified_sick": False,
                 "gates_down": False,
+                "loss_pct": 0.0,
+                "loss_samples": 0,
+                "loss_sent": 0,
+                "loss_recv": 0,
+                "loss_bad_samples": 0,
+                "loss_rtt_avg": None,
+                "loss_last_sample": None,
+                "last_loss_reboot": None,
+                "loss_reboots": 0,
+                "loss_last_error": "",
+                "loss_retry_after": 0,
             },
         )
 
@@ -424,6 +489,134 @@ def _start_plug_reboot(st, plug, tapo, off_seconds, now, name):
         return False
 
 
+# ── Perda de pacotes (reboot silencioso) ─────────────────────────────────────
+def _loss_clear(name):
+    with _loss_history_lock:
+        _loss_history.pop(name, None)
+
+
+def _loss_reset_status(st):
+    st["loss_pct"] = 0.0
+    st["loss_samples"] = 0
+    st["loss_sent"] = 0
+    st["loss_recv"] = 0
+    st["loss_bad_samples"] = 0
+    st["loss_rtt_avg"] = None
+    st["loss_last_sample"] = None
+
+
+def _loss_record(name, now, sent, recv, rtt, window_seconds):
+    with _loss_history_lock:
+        q = _loss_history.setdefault(name, deque())
+        q.append((float(now), int(sent), int(recv), rtt))
+        cutoff = float(now) - max(1, int(window_seconds))
+        while q and q[0][0] < cutoff:
+            q.popleft()
+        samples = list(q)
+    total_sent = sum(s for _t, s, _r, _rtt in samples)
+    total_recv = sum(r for _t, _s, r, _rtt in samples)
+    lost = max(0, total_sent - total_recv)
+    bad = sum(1 for _t, s, r, _rtt in samples if r < s)
+    rtts = [rtt for _t, _s, _r, rtt in samples if isinstance(rtt, (int, float))]
+    return {
+        "samples": len(samples),
+        "sent": total_sent,
+        "recv": total_recv,
+        "lost": lost,
+        "loss_pct": round(lost * 100.0 / total_sent, 2) if total_sent else 0.0,
+        "bad_samples": bad,
+        "rtt_avg": round(sum(rtts) / len(rtts), 1) if rtts else None,
+    }
+
+
+def _loss_probe_and_reboot(cam, st, cfg, now):
+    """Pinga a camera e reinicia (sem notificar) se a perda persistir.
+
+    Regra: janela movel ``loss_window_seconds``; precisa de pelo menos
+    ``loss_min_samples`` amostras, perda >= ``loss_threshold_pct`` e pelo menos
+    ``loss_min_bad_samples`` amostras com algum pacote perdido na janela.
+    Cooldown por camera + intervalo minimo global entre reboots (Tapo).
+    """
+    global _last_camera_reboot_ts
+
+    name = cam.get("name") or ""
+    cam_ip = cam.get("camera_ip") or ""
+    if not name or not cam_ip:
+        return False
+
+    stats = ping_stats(
+        cam_ip,
+        cfg.get("loss_ping_count", 5),
+        cfg.get("loss_ping_timeout_seconds", 1),
+        cfg.get("loss_ping_interval_seconds", 0.2),
+    )
+    if stats is None:
+        return False
+    sent, recv, rtt = stats
+
+    window = int(cfg.get("loss_window_seconds", 900))
+    summary = _loss_record(name, now, sent, recv, rtt, window)
+    st["loss_pct"] = summary["loss_pct"]
+    st["loss_samples"] = summary["samples"]
+    st["loss_sent"] = summary["sent"]
+    st["loss_recv"] = summary["recv"]
+    st["loss_bad_samples"] = summary["bad_samples"]
+    st["loss_rtt_avg"] = summary["rtt_avg"]
+    st["loss_last_sample"] = now
+
+    if summary["samples"] < int(cfg.get("loss_min_samples", 10)):
+        return False
+    if summary["loss_pct"] < float(cfg.get("loss_threshold_pct", 3.0)):
+        return False
+    if summary["bad_samples"] < int(cfg.get("loss_min_bad_samples", 3)):
+        return False
+
+    cooldown = int(cfg.get("loss_reboot_cooldown_seconds", 3600))
+    last = st.get("last_loss_reboot") or 0
+    if last and (now - last) < cooldown:
+        return False
+    if (st.get("loss_retry_after") or 0) > now:
+        return False
+    if (st.get("rate_limited_until") or 0) > now:
+        return False
+    cam_min_interval = int(cfg.get("camera_reboot_min_interval_seconds", 30))
+    if (now - _last_camera_reboot_ts) < cam_min_interval:
+        return False
+
+    ip, cam_user, cam_pw, cloud = camera_creds(name, cfg, cam)
+    ip = ip or cam_ip
+    if not (ip and cam_user and cam_pw):
+        st["loss_last_error"] = "sem credenciais/IP da camera"
+        return False
+
+    try:
+        log.warning(
+            "Reiniciando camera %s por perda: %.1f%% (%d/%d em %d amostras, janela %ds)",
+            name, summary["loss_pct"], summary["lost"], summary["sent"],
+            summary["samples"], window,
+        )
+        reboot_camera(ip, cam_user, cam_pw, cloud)
+        _last_camera_reboot_ts = now
+        st["last_loss_reboot"] = now
+        st["loss_reboots"] = int(st.get("loss_reboots") or 0) + 1
+        st["loss_last_error"] = ""
+        st["loss_retry_after"] = 0
+        _loss_clear(name)
+        _loss_reset_status(st)
+        # Sem notificacao (regra do dono): so reinicia e registra no log.
+        return True
+    except Exception as exc:  # noqa: BLE001
+        _last_camera_reboot_ts = now
+        msg = str(exc)
+        log.warning("Falha ao reiniciar camera %s por perda: %s", name, msg)
+        st["loss_last_error"] = msg[:200]
+        if "suspension" in msg.lower():
+            st["rate_limited_until"] = now + int(cfg.get("rate_limit_cooldown_seconds", 1800))
+        else:
+            st["loss_retry_after"] = now + int(cfg.get("loss_reboot_retry_seconds", 300))
+        return False
+
+
 def _tick():
     global _last_camera_reboot_ts
 
@@ -487,6 +680,8 @@ def _tick():
 
         if path_state == "unknown":
             st["last_message"] = "indeterminado (mediamtx/rede?)"
+            _loss_clear(name)
+            _loss_reset_status(st)
             continue
 
         if path_state == "online" and rec_ok:
@@ -500,9 +695,16 @@ def _tick():
                 _notify(f"🟢 {label}: gravando de novo",
                         f"Recuperada após ~{out_for // 60} min ({name}).",
                         priority="default", key=f"ok:{name}")
+            if gates and cfg.get("loss_reboot_enabled", True):
+                _loss_probe_and_reboot(cam, st, cfg, now)
+            else:
+                _loss_clear(name)
+                _loss_reset_status(st)
             continue
 
         reason = "camera fora" if path_state != "online" else "gravacao parada"
+        _loss_clear(name)
+        _loss_reset_status(st)
         if st["unhealthy_since"] is None:
             st["unhealthy_since"] = now
         outage = now - st["unhealthy_since"]

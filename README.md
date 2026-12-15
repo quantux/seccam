@@ -266,6 +266,16 @@ voltam se a energia da tomada for reiniciada. O watchdog automatiza isso:
 - Monitora continuamente, via mediamtx, se o caminho de cada câmera está no ar.
 - Se ficar **offline** além de `offline_threshold_seconds`, desliga e religa a
   **tomada Tapo** daquela câmera (via [python-kasa](https://python-kasa.readthedocs.io/)).
+- **Perda de pacotes (2026-12-15):** além do stream, o watchdog pinga cada
+  câmera (5 pings por checagem) e mantém uma janela móvel de 15 min. Se a
+  perda passar de **3%** com pelo menos **3 amostras com perda** (mínimo de 10
+  amostras), ele **reinicia a câmera via pytapo** — para **todas** as câmeras.
+  Esse reinício é **silencioso**: não envia ntfy/Telegram, só registra no log
+  e no status (`loss_pct`, `loss_samples`, `loss_bad_samples`,
+  `last_loss_reboot`, `loss_reboots`). Só age com stream online/gravando e
+  gates no ar; cooldown de **1 h** por câmera; falha/rate-limit do Tapo
+  aguarda `loss_reboot_retry_seconds` / `rate_limit_cooldown_seconds`.
+  Desligável com `loss_reboot_enabled: false`.
 - Só reinicia se **todos** os `gate_ips` (APs/roteadores) estiverem no ar — não
   adianta reiniciar a câmera enquanto o WiFi dela está fora.
 - Se não conseguir falar com o mediamtx (`unknown`), não reinicia nada (evita
@@ -279,6 +289,16 @@ Gerenciado por `configs/watchdog.json` (veja `watchdog.example.json`):
 | `check_interval_seconds` | `30` | Intervalo entre verificações |
 | `offline_threshold_seconds` | `180` | Tempo offline antes de reiniciar |
 | `reboot_cooldown_seconds` | `900` | Tempo mínimo entre reinícios da mesma câmera |
+| `loss_reboot_enabled` | `true` | Liga/desliga o reboot silencioso por perda |
+| `loss_ping_count` | `5` | Pings por câmera por checagem |
+| `loss_ping_timeout_seconds` | `1` | Timeout de cada ping |
+| `loss_ping_interval_seconds` | `0.2` | Intervalo entre pings |
+| `loss_window_seconds` | `900` | Janela móvel de perda |
+| `loss_min_samples` | `10` | Amostras mínimas na janela |
+| `loss_threshold_pct` | `3.0` | Limite de perda (%) |
+| `loss_min_bad_samples` | `3` | Mínimo de amostras com perda |
+| `loss_reboot_cooldown_seconds` | `3600` | Cooldown entre reboots por perda |
+| `loss_reboot_retry_seconds` | `300` | Espera após falha no reboot |
 | `power_off_seconds` | `15` | Tempo com a tomada desligada |
 | `gate_ips` | — | IPs dos APs que precisam estar no ar (ex.: Archer C7 e TL-WA850RE) |
 | `tapo.username` / `tapo.password` | — | Conta TP-Link (necessária para controlar as Tapo) |
