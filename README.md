@@ -269,9 +269,12 @@ voltam se a energia da tomada for reiniciada. O watchdog automatiza isso:
 - **Perda de pacotes (2026-12-15):** além do stream, o watchdog pinga cada
   câmera (5 pings por checagem) e mantém uma janela móvel de 15 min. Se a
   perda passar de **3%** com pelo menos **3 amostras com perda** (mínimo de 10
-  amostras), ele **reinicia a câmera via pytapo** — para **todas** as câmeras.
-  Esse reinício é **silencioso**: não envia ntfy/Telegram, só registra no log
-  e no status (`loss_pct`, `loss_samples`, `loss_bad_samples`,
+  amostras), ele **reinicia a câmera via pytapo** — para **todas** as câmeras —
+  e envia notificação no formato **`camera_X reiniciada por <motivo>`** (ex.:
+  `camera_3 reiniciada por perda de pacotes`; detalhes da janela no corpo).
+  Os reboots por câmera fora/gravação parada e o fallback por tomada também
+  usam o formato (`camera_X reiniciada por camera fora`, `... (tomada)`).
+  Status (`loss_pct`, `loss_samples`, `loss_bad_samples`,
   `last_loss_reboot`, `loss_reboots`). Só age com stream online/gravando e
   gates no ar; cooldown de **1 h** por câmera; falha/rate-limit do Tapo
   aguarda `loss_reboot_retry_seconds` / `rate_limit_cooldown_seconds`.

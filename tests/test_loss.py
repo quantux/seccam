@@ -110,11 +110,15 @@ def test_two_bad_samples_do_not_trigger(monkeypatch, clean):
     assert st["loss_bad_samples"] == 2
 
 
-def test_sustained_loss_triggers_silent_reboot(monkeypatch, clean):
+def test_sustained_loss_triggers_reboot_and_notification(monkeypatch, clean):
     samples = [(5, 4, 20.0)] * 10
     reboots, st = run_samples(monkeypatch, samples)
     assert len(reboots) == 1
-    assert clean == []  # nada de ntfy/telegram
+    assert len(clean) == 1
+    args, _kwargs = clean[0]
+    assert args[0] == "camera_3 reiniciada por perda de pacotes"
+    assert "20.0%" in args[1]
+    assert "10 amostras" in args[1]
     assert st["loss_reboots"] == 1
     assert st["last_loss_reboot"] == 1000.0 + 9 * 30.0
     assert st["loss_samples"] == 0
@@ -125,7 +129,7 @@ def test_three_bad_samples_triggers(monkeypatch, clean):
     samples = [(5, 5, 5.0)] * 7 + [(5, 4, 10.0)] * 3
     reboots, st = run_samples(monkeypatch, samples)
     assert len(reboots) == 1
-    assert clean == []
+    assert [c[0][0] for c in clean] == ["camera_3 reiniciada por perda de pacotes"]
     assert st["loss_reboots"] == 1
 
 
@@ -133,11 +137,13 @@ def test_cooldown_blocks_second_reboot(monkeypatch, clean):
     samples = [(5, 4, 20.0)] * 10
     reboots, st = run_samples(monkeypatch, samples, start=1000.0)
     assert len(reboots) == 1
+    assert len(clean) == 1
     # Mais 10 amostras dentro do cooldown de 3600 s
     for i in range(10):
         monkeypatch.setattr(wd, "ping_stats", lambda *a, **k: (5, 4, 20.0))
         wd._loss_probe_and_reboot(CAM, st, CFG, 2000.0 + i * 30.0)
     assert len(reboots) == 1
+    assert len(clean) == 1
     assert st["loss_reboots"] == 1
 
 
@@ -196,3 +202,26 @@ def test_tick_skips_loss_probe_when_disabled(monkeypatch, clean):
                         lambda cam, st, c, now: calls.append(cam["name"]))
     wd._tick()
     assert calls == []
+
+
+def test_tick_offline_restart_uses_standard_message(monkeypatch, clean):
+    cfg = dict(CFG, gate_ips=["192.168.1.1"],
+               cameras=[{"name": "camera_3", "camera_ip": "192.168.1.12"}],
+               offline_threshold_seconds=0, stall_seconds=300,
+               camera_reboot_wait_seconds=180, reboot_cooldown_seconds=900,
+               power_off_seconds=15)
+    monkeypatch.setattr(wd, "load_settings", lambda: cfg)
+    monkeypatch.setattr(wd, "_gate_ok", lambda ips: True)
+    monkeypatch.setattr(wd, "probe_path", lambda url: "offline")
+    monkeypatch.setattr(wd, "recording_recent", lambda name, max_age: False)
+    monkeypatch.setattr(wd, "host_up", lambda *a, **k: True)
+    monkeypatch.setattr(
+        wd, "camera_creds",
+        lambda name, c, cam: ("192.168.1.12", "admin", "cloud", "cloud"),
+    )
+    called = []
+    monkeypatch.setattr(wd, "reboot_camera", lambda *a, **k: called.append(a))
+    wd._tick()
+    assert len(called) == 1
+    titles = [c[0][0] for c in clean]
+    assert "camera_3 reiniciada por camera fora" in titles

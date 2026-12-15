@@ -603,7 +603,13 @@ def _loss_probe_and_reboot(cam, st, cfg, now):
         st["loss_retry_after"] = 0
         _loss_clear(name)
         _loss_reset_status(st)
-        # Sem notificacao (regra do dono): so reinicia e registra no log.
+        _notify(
+            f"{name} reiniciada por perda de pacotes",
+            f"Perda de {summary['loss_pct']:.1f}% em {window // 60} min "
+            f"({summary['lost']}/{summary['sent']} pings, "
+            f"{summary['bad_samples']} amostras com perda).",
+            priority="high",
+        )
         return True
     except Exception as exc:  # noqa: BLE001
         _last_camera_reboot_ts = now
@@ -751,7 +757,7 @@ def _tick():
                 # Camera inacessivel/sem credenciais: reiniciar por ela e'
                 # impossivel -> vai direto para a tomada.
                 if _start_plug_reboot(st, plug, tapo, off_seconds, now, name):
-                    _notify(f"🔌 {label}: tomada reiniciada",
+                    _notify(f"{name} reiniciada por {reason} (tomada)",
                             f"{reason}; câmera inacessível ({cam_ip}).", priority="high")
                     continue
                 if cam_ip and not reachable:
@@ -781,7 +787,7 @@ def _tick():
                 st["stage_since"] = now
                 st["last_reboot"] = now
                 st["last_message"] = "camera reiniciada"
-                _notify(f"🔄 {label}: reiniciando câmera",
+                _notify(f"{name} reiniciada por {reason}",
                         f"{reason} há {int(outage // 60)} min. Reinício enviado ({cam_ip}).",
                         priority="high")
             except Exception as exc:  # noqa: BLE001
@@ -795,7 +801,7 @@ def _tick():
                             priority="high", key=f"rl:{name}", min_interval=1800)
                 # Falhou o reboot da camera -> tenta a tomada imediatamente.
                 if _start_plug_reboot(st, plug, tapo, off_seconds, now, name):
-                    _notify(f"🔌 {label}: tomada reiniciada",
+                    _notify(f"{name} reiniciada por {reason} (tomada)",
                             f"Reinício da câmera falhou ({msg[:120]}); tomada reiniciada.",
                             priority="high")
                     continue
@@ -818,7 +824,7 @@ def _tick():
                 st["stage"] = None
                 st["last_reboot"] = now
             else:
-                _notify(f"🔌 {label}: tomada reiniciada",
+                _notify(f"{name} reiniciada por {reason} (tomada)",
                         f"Câmera reiniciada não voltou em {cam_wait // 60} min; "
                         "tomada reiniciada.", priority="high")
             continue
