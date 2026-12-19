@@ -671,13 +671,18 @@ def _tick():
 
     # Se TODAS estao com stream no ar mas nenhuma gravando, o problema e'
     # global (recorder/backend) e reiniciar cameras nao resolve.
+    st_global = _status.setdefault("_global", {"recording_stalled": False})
     if entries and all(ps == "online" and not rec for (_c, _s, ps, rec) in entries):
         for _cam, st, _ps, _rec in entries:
             st["last_message"] = "gravacao parada em todas; possivel problema global"
-        _notify("🔴 gravação parada em todas as câmeras",
-                "Possível problema global (recorder/mediatmx). Watchdog não reinicia "
-                "câmeras nesse caso.", priority="high")
+        # Notifica apenas na transicao (evita um alerta a cada tick de 30s).
+        if not st_global.get("recording_stalled"):
+            st_global["recording_stalled"] = True
+            _notify("🔴 gravação parada em todas as câmeras",
+                    "Possível problema global (recorder/mediamtx). Watchdog não reinicia "
+                    "câmeras nesse caso.", priority="high")
         return
+    st_global["recording_stalled"] = False
 
     # ── 2a passada: decide e age ─────────────────────────────────────────────
     for cam, st, path_state, rec_ok in entries:

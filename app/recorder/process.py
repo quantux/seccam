@@ -194,7 +194,14 @@ def concatenate_videos(file_list, camera_name, start_time):
     output_file = os.path.join("/tmp", f"{camera_name}_{title_time_str}.mkv")
     list_file = os.path.join("/tmp", f"concat_list_{camera_name}.txt")
 
-    while measured_files:
+    # Tenta no máximo algumas vezes. Um segmento corrompido pode fazer o
+    # container concatenado reportar uma duração absurda (ex.: >1 dia) mesmo
+    # que a soma dos segmentos seja válida; nesse caso descartar o último
+    # arquivo nunca resolve e repetir o concat só trava o uploader/HD.
+    max_attempts = 3
+    for attempt in range(max_attempts):
+        if not measured_files:
+            break
         log(f"Concatenando {len(measured_files)} arquivos válidos em {output_file}...")
         with open(list_file, "w") as f:
             for filepath, _ in measured_files:
@@ -230,19 +237,37 @@ def concatenate_videos(file_list, camera_name, start_time):
             )
             return output_file, first_omitted
 
+        # Duração muito acima da soma medida indica timestamp corrompido em
+        # algum segmento, não excesso real de conteúdo. Não adianta remover
+        # os últimos arquivos: aborta essa câmera sem loop.
+        if output_duration > total_duration + max(120.0, total_duration * 0.10):
+            log(
+                f"❌ Duração concatenada inconsistente: {format_duration(output_duration)} "
+                f"para {format_duration(total_duration)} medidos "
+                f"({len(measured_files)} segmentos). Timestamp corrompido; upload cancelado.",
+                "error",
+            )
+            remove_if_exists(list_file)
+            remove_if_exists(output_file)
+            return None, None
+
+        remove_if_exists(output_file)
+        if attempt == max_attempts - 1:
+            break
+
         log(
             f"⚠️ Arquivo concatenado com {format_duration(output_duration)}, "
             f"acima de {format_duration(MAX_UPLOAD_DURATION)}. "
             "Descartando e refazendo sem o último segmento.",
             "warning",
         )
-        remove_if_exists(output_file)
         removed_path, removed_duration = measured_files.pop()
         total_duration -= removed_duration
         first_omitted = removed_path  # o último removido é o mais antigo
         log(f"🗑️ Segmento descartado: {removed_path}", "warning")
 
     remove_if_exists(list_file)
+    remove_if_exists(output_file)
     log("❌ Não foi possível gerar um vídeo dentro do limite de duração.", "error")
     return None, None
 

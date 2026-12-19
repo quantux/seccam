@@ -229,3 +229,28 @@ def test_tick_offline_restart_uses_standard_message(monkeypatch, clean):
     assert len(called) == 1
     titles = [c[0][0] for c in clean]
     assert "camera_3 reiniciada por camera fora" in titles
+
+
+def test_tick_global_stall_notifies_once(monkeypatch, clean):
+    cfg = dict(CFG, gate_ips=["192.168.1.1"],
+               cameras=[{"name": "camera_1", "camera_ip": "192.168.1.10"},
+                        {"name": "camera_2", "camera_ip": "192.168.1.11"}])
+    monkeypatch.setattr(wd, "load_settings", lambda: cfg)
+    monkeypatch.setattr(wd, "_gate_ok", lambda ips: True)
+    monkeypatch.setattr(wd, "probe_path", lambda url: "online")
+    monkeypatch.setattr(wd, "recording_recent", lambda name, max_age: False)
+    wd._tick()
+    wd._tick()
+    wd._tick()
+    titles = [c[0][0] for c in clean]
+    assert titles.count("🔴 gravação parada em todas as câmeras") == 1
+    # Quando a gravação volta, o estado global e' limpo para alertar de novo
+    # numa proxima falha.
+    monkeypatch.setattr(wd, "recording_recent", lambda name, max_age: True)
+    monkeypatch.setattr(wd, "_loss_probe_and_reboot", lambda *a, **k: None)
+    wd._tick()
+    assert wd._status["_global"]["recording_stalled"] is False
+    monkeypatch.setattr(wd, "recording_recent", lambda name, max_age: False)
+    wd._tick()
+    titles = [c[0][0] for c in clean]
+    assert titles.count("🔴 gravação parada em todas as câmeras") == 2
