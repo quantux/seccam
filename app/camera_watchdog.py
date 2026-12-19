@@ -55,7 +55,7 @@ DEFAULTS = {
     "reboot_cooldown_seconds": 900,
     # Monitor de perda de pacotes: reinicia a camera (sem notificar) quando a
     # perda numa janela movel passa do limite.
-    "loss_reboot_enabled": True,
+    "loss_reboot_enabled": False,
     "loss_ping_count": 5,
     "loss_ping_timeout_seconds": 1,
     "loss_ping_interval_seconds": 0.2,

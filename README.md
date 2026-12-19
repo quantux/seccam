@@ -266,19 +266,20 @@ voltam se a energia da tomada for reiniciada. O watchdog automatiza isso:
 - Monitora continuamente, via mediamtx, se o caminho de cada câmera está no ar.
 - Se ficar **offline** além de `offline_threshold_seconds`, desliga e religa a
   **tomada Tapo** daquela câmera (via [python-kasa](https://python-kasa.readthedocs.io/)).
-- **Perda de pacotes (2026-12-15):** além do stream, o watchdog pinga cada
-  câmera (5 pings por checagem) e mantém uma janela móvel de 15 min. Se a
-  perda passar de **3%** com pelo menos **3 amostras com perda** (mínimo de 10
-  amostras), ele **reinicia a câmera via pytapo** — para **todas** as câmeras —
-  e envia notificação no formato **`camera_X reiniciada por <motivo>`** (ex.:
-  `camera_3 reiniciada por perda de pacotes`; detalhes da janela no corpo).
-  Os reboots por câmera fora/gravação parada e o fallback por tomada também
-  usam o formato (`camera_X reiniciada por camera fora`, `... (tomada)`).
+- **Perda de pacotes (2026-12-15; DESLIGADO por padrão em 2026-12-19):** além
+  do stream, o watchdog pinga cada câmera (5 pings por checagem) e mantém uma
+  janela móvel de 15 min. Se a perda passar de **3%** com pelo menos **3
+  amostras com perda** (mínimo de 10 amostras), ele **reinicia a câmera via
+  pytapo** — para **todas** as câmeras — e envia notificação no formato
+  **`camera_X reiniciada por <motivo>`** (ex.: `camera_3 reiniciada por perda
+  de pacotes`). Os reboots por câmera fora/gravação parada e o fallback por
+  tomada também usam o formato (`camera_X reiniciada por camera fora`,
+  `... (tomada)`). **Padrão `loss_reboot_enabled: false`**: desligado após 35
+  reboots sem resolver a `camera_3`; ative com `true` se quiser reativar.
   Status (`loss_pct`, `loss_samples`, `loss_bad_samples`,
   `last_loss_reboot`, `loss_reboots`). Só age com stream online/gravando e
   gates no ar; cooldown de **1 h** por câmera; falha/rate-limit do Tapo
   aguarda `loss_reboot_retry_seconds` / `rate_limit_cooldown_seconds`.
-  Desligável com `loss_reboot_enabled: false`.
 - Só reinicia se **todos** os `gate_ips` (APs/roteadores) estiverem no ar — não
   adianta reiniciar a câmera enquanto o WiFi dela está fora.
 - Se não conseguir falar com o mediamtx (`unknown`), não reinicia nada (evita
@@ -292,7 +293,7 @@ Gerenciado por `configs/watchdog.json` (veja `watchdog.example.json`):
 | `check_interval_seconds` | `30` | Intervalo entre verificações |
 | `offline_threshold_seconds` | `180` | Tempo offline antes de reiniciar |
 | `reboot_cooldown_seconds` | `900` | Tempo mínimo entre reinícios da mesma câmera |
-| `loss_reboot_enabled` | `true` | Liga/desliga o reboot silencioso por perda |
+| `loss_reboot_enabled` | `false` | Liga/desliga o reboot por perda (desligado em 2026-12-19) |
 | `loss_ping_count` | `5` | Pings por câmera por checagem |
 | `loss_ping_timeout_seconds` | `1` | Timeout de cada ping |
 | `loss_ping_interval_seconds` | `0.2` | Intervalo entre pings |

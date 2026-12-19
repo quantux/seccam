@@ -7,7 +7,7 @@
   "camera_reboot_min_interval_seconds": 30,
   "rate_limit_cooldown_seconds": 1800,
   "reboot_cooldown_seconds": 900,
-  "loss_reboot_enabled": true,
+  "loss_reboot_enabled": false,
   "loss_ping_count": 5,
   "loss_ping_timeout_seconds": 1,
   "loss_ping_interval_seconds": 0.2,

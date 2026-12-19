@@ -60,6 +60,10 @@ def clean(monkeypatch):
     wd._last_camera_reboot_ts = 0.0
 
 
+def test_loss_reboot_disabled_by_default():
+    assert wd.DEFAULTS["loss_reboot_enabled"] is False
+
+
 # ── ping_stats ────────────────────────────────────────────────────────────────
 def test_ping_stats_parses_loss_and_rtt(monkeypatch):
     monkeypatch.setattr(wd.subprocess, "run", lambda *a, **k: Out(ping_out(4)))
