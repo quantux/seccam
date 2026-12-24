@@ -20,11 +20,11 @@ def start_recording(camera_name, rtsp_url):
     while True:
         cmd = [
             "ffmpeg",
-            # Timestamps pelo relógio de chegada (não pelo RTP da câmera):
-            # evita o wrap de 32 bits (~13h) e o DTS não-monotônico que
-            # travavam o segmentador. A fonte é o mediamtx via TCP, com
-            # entrega suave, então o sync A/V se mantém estável.
-            "-use_wallclock_as_timestamps", "1",
+            # Usa os timestamps RTP entregues pelo MediaMTX (não o relógio de
+            # chegada do TCP). `-use_wallclock_as_timestamps 1` fazia os
+            # pacotes chegarem em rajadas: PTS quase iguais (0 ms), buracos de
+            # até ~0,7 s a cada keyframe e DTS não-monotônico nos .ts, o que
+            # aparece como stutter na reprodução mesmo com o live fluido.
             "-rtsp_transport", "tcp",
             "-i", rtsp_url,
             "-c:v", "copy",
